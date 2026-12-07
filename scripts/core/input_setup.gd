@@ -1,0 +1,52 @@
+class_name InputSetup
+extends RefCounted
+## Registra las acciones de entrada por código (teclado + mando).
+## Mantenerlo aquí, y no en project.godot, hace el mapeo legible, revisable en
+## git y fácil de ampliar. El joystick táctil inyecta estas mismas acciones.
+
+const MOVE_LEFT := &"move_left"
+const MOVE_RIGHT := &"move_right"
+const MOVE_UP := &"move_up"
+const MOVE_DOWN := &"move_down"
+const DODGE := &"dodge"
+
+const MOVE_DEADZONE := 0.2
+
+const _KEYS := {
+	&"move_left": [KEY_A, KEY_LEFT],
+	&"move_right": [KEY_D, KEY_RIGHT],
+	&"move_up": [KEY_W, KEY_UP],
+	&"move_down": [KEY_S, KEY_DOWN],
+	&"dodge": [KEY_SPACE, KEY_SHIFT],
+}
+
+## Acción → [eje, signo] del stick izquierdo.
+const _AXES := {
+	&"move_left": [JOY_AXIS_LEFT_X, -1.0],
+	&"move_right": [JOY_AXIS_LEFT_X, 1.0],
+	&"move_up": [JOY_AXIS_LEFT_Y, -1.0],
+	&"move_down": [JOY_AXIS_LEFT_Y, 1.0],
+}
+
+static var _done := false
+
+
+static func ensure_actions() -> void:
+	if _done:
+		return
+	_done = true
+	for action: StringName in _KEYS:
+		if not InputMap.has_action(action):
+			InputMap.add_action(action, MOVE_DEADZONE)
+		for keycode: int in _KEYS[action]:
+			var key_event := InputEventKey.new()
+			key_event.physical_keycode = keycode as Key
+			InputMap.action_add_event(action, key_event)
+	for action: StringName in _AXES:
+		var motion := InputEventJoypadMotion.new()
+		motion.axis = _AXES[action][0] as JoyAxis
+		motion.axis_value = _AXES[action][1]
+		InputMap.action_add_event(action, motion)
+	var pad_button := InputEventJoypadButton.new()
+	pad_button.button_index = JOY_BUTTON_A
+	InputMap.action_add_event(DODGE, pad_button)

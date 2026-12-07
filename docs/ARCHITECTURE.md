@@ -1,0 +1,150 @@
+# PROJECT AETHER — Arquitectura
+
+Motor: **Godot 4.7 estable** · GDScript con tipado estático · Renderizador **Mobile** · Android, horizontal.
+
+## 1. Principios
+
+1. **Un nodo, una responsabilidad.** El jugador y los enemigos son escenas con componentes hijos
+   (vida, movimiento, esquiva, combate, animación…). El script raíz sólo *orquesta*: decide el
+   orden de actualización y comparte el estado mínimo.
+2. **Datos separados del comportamiento.** Todo lo que un diseñador quiera ajustar vive en
+   `Resource` (`.tres`): armas, enemigos, estadísticas base. El código no contiene números de diseño
+   salvo valores por defecto.
+3. **Actualización explícita.** Los componentes no tienen `_physics_process` propio: el orquestador
+   llama a `tick(delta)` en un orden fijo. Evita errores sutiles de orden entre nodos.
+4. **Sin autoloads ni buses de eventos** por ahora. `main.gd` conecta los sistemas entre sí
+   (jugador ↔ HUD ↔ generador de enemigos). Cuando haya varias escenas (menú, mapa, mazmorras)
+   introduciremos un autoload `Game` para el estado persistente.
+5. **Reglas de progresión puras y testeadas.** Fusión y mejora de armas son clases `RefCounted`
+   sin dependencias de escena, cubiertas por tests headless.
+
+## 2. Estructura de carpetas
+
+```
+project.godot
+art/                 # Recursos gráficos importados (modelos .glb, texturas, audio). Vacío en el MVP.
+docs/                # Arquitectura, hoja de ruta, recursos gráficos.
+resources/
+  weapons/           # WeaponData (.tres): una por variante de arma.
+  enemies/           # EnemyData (.tres): una por tipo de enemigo.
+  stats/             # StatBlock (.tres): estadísticas base del jugador.
+scenes/
+  main/main.tscn     # Escena de juego: luz, entorno, arena, cámara, jugador, enemigos, HUD.
+  player/player.tscn
+  enemies/slime.tscn
+  ui/hud.tscn
+scripts/
+  core/              # Componentes genéricos: HealthComponent, LevelComponent, StatBlock, InputSetup.
+  items/             # Armas: WeaponQuality, WeaponData, WeaponInstance, WeaponInventory,
+                     #        WeaponFusion, WeaponUpgrade.
+  player/            # Player (orquestador), PlayerMovement, PlayerDodge, PlayerCombat,
+                     #        PlayerAnimator, Equipment.
+  enemies/           # Enemy (base), EnemyData, EnemyBrain (IA base), SlimeAI, SlimeAnimator,
+                     #        EnemySpawner.
+  combat/            # TargetFinder.
+  camera/            # IsoCamera.
+  ui/                # Hud, StatusPanel, TouchJoystick, DodgeButton, EnemyBarsOverlay.
+  vfx/               # CombatFX: partículas, números de daño, tajos, hitstop, sacudida de cámara.
+  visuals/           # ToonMaterials y modelos provisionales (KnightModel, SlimeModel).
+  world/             # ArenaBuilder, PropFactory, MeshBatcher.
+  main/              # main.gd: cableado de la escena de juego.
+  debug/             # demo_driver.gd: piloto automático para capturas (argumento --demo).
+shaders/             # ground_marker.gdshader (telegrafía, anillo de objetivo, ondas).
+tests/               # run_tests.gd (reglas de armas) y smoke_main.gd (escena de juego).
+```
+
+## 3. Componentes y responsabilidades
+
+### Jugador (`scenes/player/player.tscn`)
+
+| Nodo | Script | Responsabilidad |
+|---|---|---|
+| `Player` (CharacterBody3D) | `player.gd` | Lee la entrada, ordena la actualización, resistencia, recibir golpes. |
+| `Model` | `knight_model.gd` | Construye el modelo y expone sus *pivotes* (piernas, brazos, espada). |
+| `Health` | `health_component.gd` | Vida, invulnerabilidad, señales `damaged`/`died`. |
+| `Level` | `level_component.gd` | Experiencia y nivel. |
+| `Equipment` | `equipment.gd` | Arma equipada (`WeaponInstance`). |
+| `Movement` | `player_movement.gd` | Aceleración/frenado hacia la velocidad objetivo. |
+| `Dodge` | `player_dodge.gd` | Esquiva: coste, duración, invulnerabilidad, enfriamiento. |
+| `Combat` | `player_combat.gd` | Selección de objetivo, ataque automático, resolución del golpe en arco. |
+| `Animator` | `player_animator.gd` | Animación procedural a partir del estado (reposo, correr, ataque, esquiva, daño, muerte). |
+
+El modelo se orienta con `+Z` como "delante". El cuerpo físico no rota; sólo rota `Model`.
+
+### Enemigos
+
+`Enemy` (`enemy.gd`) es la base común: vida, retroceso, destello al recibir daño, muerte y
+efectos. Su comportamiento lo decide un nodo hijo `AI` que hereda de `EnemyBrain` y devuelve
+la velocidad deseada en `physics_tick(delta)`. Para un nuevo enemigo basta con:
+
+1. Crear un `EnemyData` (`.tres`).
+2. Crear un `EnemyBrain` nuevo (p. ej. `archer_ai.gd`) si el comportamiento difiere.
+3. Crear la escena con su modelo y añadirla a `EnemySpawner.enemy_scenes`.
+
+`SlimeAI` es una máquina de estados: `IDLE → CHASE → WINDUP → LEAP → RECOVER`. Durante
+`WINDUP` dibuja en el suelo el área donde caerá; el jugador tiene tiempo de esquivar o salir.
+
+### Combate híbrido
+
+- `PlayerCombat` elige el enemigo vivo más cercano dentro de `acquire_range`, con histéresis
+  para no cambiar de objetivo constantemente.
+- Si el objetivo está al alcance del arma, ataca automáticamente según `attacks_per_second`.
+- El golpe se resuelve en el *frame de impacto* (no al iniciar el ataque) y afecta a **todos** los
+  enemigos dentro del arco del arma → el posicionamiento importa.
+- Mientras ataca, el jugador se mueve más lento (`attack_move_multiplier`) y la esquiva cancela el
+  ataque. Así, atacar tiene coste y esquivar a tiempo es la decisión clave.
+- Retroalimentación: tajo visual, chispas, número de daño (crítico en grande), destello, retroceso,
+  *hitstop* de 50 ms y sacudida de cámara.
+
+### Entrada
+
+`InputSetup` registra las acciones por código (`move_*`, `dodge`) con teclado y mando.
+El joystick virtual **inyecta** su vector con `Input.action_press(acción, intensidad)`: el
+jugador lee siempre `Input.get_vector(...)` y no sabe si la entrada viene del teclado o de la
+pantalla táctil. El botón de esquiva emite una señal que `Hud` conecta a `Player.request_dodge()`.
+
+### Interfaz
+
+`Hud` (CanvasLayer) contiene controles dibujados por código (`_draw`), sin texturas, que se
+adaptan al tamaño de pantalla. Se usa `stretch_mode = canvas_items` + `aspect = expand` con
+base 1280×720: la altura lógica es siempre 720 y en pantallas más anchas se ve más mundo.
+
+## 4. Sistema de armas
+
+```
+WeaponData (Resource, definición estática)   WeaponInstance (Resource, ejemplar del jugador)
+  variant_id   ← clave de fusión               data: WeaponData
+  family_id    ← agrupación (espadas…)          quality: WeaponQuality.Grade
+  daño base, daño por nivel, velocidad…         level: int
+  costes de mejora                              get_damage()
+```
+
+- **Calidad** (`WeaponQuality.Grade`): Común, Poco común, Rara, Épica, Legendaria. Sólo cambia por
+  fusión. Multiplica las estadísticas.
+- **Nivel**: sube con oro y materiales (`WeaponUpgrade.get_upgrade_cost()` / `apply_level_up()`).
+  No toca la calidad.
+- **Fusión** (`WeaponFusion.fuse(inventario, [a, b, c])`):
+  - Exactamente `FUSION_COST = 3` unidades, siempre, sea cual sea el grado.
+  - Mismo `variant_id` **y** mismo grado. Misma familia no basta.
+  - Las tres deben ser instancias distintas y estar en el inventario.
+  - Legendaria no se puede fusionar.
+  - **Atomicidad**: primero se valida todo; después `WeaponInventory.apply_transaction()` construye
+    la nueva lista y la asigna en una sola operación. Si algo falla, el inventario no cambia.
+  - Decisión: el resultado conserva el **nivel más alto** de las tres para que el jugador no pierda
+    lo invertido. Cambiarlo es una línea en `WeaponFusion._result_level()`.
+
+Añadir una arma nueva = crear un `.tres` con otro `variant_id`. La fusión no cambia.
+
+## 5. Decisiones técnicas
+
+| Decisión | Motivo |
+|---|---|
+| El joystick se llama `TouchJoystick` | Godot 4.7 ya trae una clase nativa `VirtualJoystick`. |
+| Modelos provisionales construidos por código (primitivas facetadas + material *toon* + contorno) | Validar mecánicas sin depender de descargas; el aspecto es coherente y estilizado. Se sustituirán por `.glb` CC0 manteniendo la interfaz de pivotes del modelo. |
+| Animación procedural | Sin esqueletos todavía. `PlayerAnimator` sólo lee estado; al pasar a `AnimationTree` se reemplaza ese script sin tocar el resto. |
+| `StandardMaterial3D` con `DIFFUSE_TOON` en vez de shaders propios | Barato en móvil, sin compilación de shaders complejos. |
+| Decoración con `MultiMeshInstance3D` (`MeshBatcher`) | Cientos de elementos en pocas llamadas de dibujo. |
+| Una sola luz direccional con sombras ortogonales; sin luces puntuales | Rendimiento en gama media. El brillo del cristal es emisión + glow. |
+| Partículas `CPUParticles3D` | Pocas partículas, coste predecible y compatible con todos los renderizadores. |
+| Detección de golpes por distancia/ángulo en lugar de `Area3D` | Pocos enemigos; más simple, determinista y fácil de testear. Revisar si hay > 30 enemigos. |
+| Tests con un ejecutor propio (`tests/run_tests.gd`) | Sin dependencias externas; se ejecuta en CI con `--headless`. |

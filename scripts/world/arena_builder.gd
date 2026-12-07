@@ -1,0 +1,482 @@
+class_name ArenaBuilder
+extends Node3D
+## Construye la arena de combate: suelo con variaciones, caminos, plaza,
+## valla con límites físicos, ruinas (obstáculos), santuario del cristal de
+## Éter y decorado. El resultado es determinista (layout_seed).
+##
+## Regla de composición isométrica: la cámara mira desde +X+Z, así que los
+## elementos ALTOS sólo se colocan en los lados lejanos (-X/-Z) para no tapar
+## al jugador; en los lados cercanos sólo hay arbustos, rocas y la valla.
+
+@export var half_size: float = 15.0
+@export var ground_extent: float = 44.0
+@export var layout_seed: int = 7
+@export_range(0.2, 2.0) var decor_density: float = 1.0
+
+const GRASS_A := Color(0.45, 0.72, 0.33)
+const GRASS_B := Color(0.36, 0.62, 0.29)
+const GRASS_LIGHT := Color(0.62, 0.79, 0.38)
+const OUTER_GRASS := Color(0.27, 0.48, 0.27)
+const DIRT := Color(0.76, 0.62, 0.43)
+const STONE := Color(0.68, 0.66, 0.63)
+const STONE_DARK := Color(0.5, 0.5, 0.52)
+const WOOD := Color(0.56, 0.37, 0.22)
+const PINE := Color(0.2, 0.46, 0.33)
+const LEAF := Color(0.42, 0.66, 0.27)
+const AUTUMN := Color(0.93, 0.6, 0.25)
+const MOSS := Color(0.38, 0.6, 0.26)
+const AETHER := Color(0.45, 0.92, 1.0)
+
+const SHRINE_POSITION := Vector3(-10.0, 0.0, -10.0)
+## Caminos como segmentos [inicio, fin] en el plano XZ.
+const PATHS: Array = [
+	[Vector2(0, 0), Vector2(-10, -10)],
+	[Vector2(0, 0), Vector2(17, 5.3)],
+	[Vector2(0, 0), Vector2(4.2, 17)],
+]
+const PLAZA_RADIUS := 4.8
+
+## Obstáculos interiores {"position": Vector3, "radius": float}.
+var obstacles: Array[Dictionary] = []
+
+var _rng := RandomNumberGenerator.new()
+var _noise := FastNoiseLite.new()
+var _batch := MeshBatcher.new()
+var _body: StaticBody3D
+var _crystal: MeshInstance3D
+var _time: float = 0.0
+
+
+func _ready() -> void:
+	build()
+
+
+func build() -> void:
+	_rng.seed = layout_seed
+	_noise.seed = layout_seed
+	_noise.frequency = 0.07
+	_body = StaticBody3D.new()
+	_body.name = "Collision"
+	_body.collision_layer = 1
+	_body.collision_mask = 0
+	add_child(_body)
+	_build_ground()
+	_build_bounds()
+	_build_plaza()
+	_build_fence()
+	_build_ruins()
+	_build_shrine()
+	_build_border_decor()
+	_build_scatter()
+	_batch.commit(self)
+	_build_ambient_particles()
+
+
+func _process(delta: float) -> void:
+	if _crystal:
+		_time += delta
+		_crystal.position.y = 2.3 + sin(_time * 1.6) * 0.18
+		_crystal.rotation.y += delta * 0.6
+
+
+# --- API pública ------------------------------------------------------------
+
+## Punto aleatorio dentro de la arena, lejos de `avoid` y de los obstáculos.
+func random_spawn_point(rng: RandomNumberGenerator, avoid: Vector3, min_distance: float) -> Vector3:
+	var margin := 2.0
+	var best := Vector3.ZERO
+	var best_distance := -1.0
+	for attempt in 40:
+		var candidate := Vector3(rng.randf_range(-half_size + margin, half_size - margin), 0.0, rng.randf_range(-half_size + margin, half_size - margin))
+		if not is_free(candidate, 1.0):
+			continue
+		var distance := candidate.distance_to(avoid)
+		if distance >= min_distance:
+			return candidate
+		if distance > best_distance:
+			best = candidate
+			best_distance = distance
+	return best
+
+
+func is_free(point: Vector3, clearance: float) -> bool:
+	for obstacle in obstacles:
+		var center: Vector3 = obstacle["position"]
+		if Vector2(point.x - center.x, point.z - center.z).length() < float(obstacle["radius"]) + clearance:
+			return false
+	return true
+
+
+# --- Suelo y límites -------------------------------------------------------
+
+func _build_ground() -> void:
+	var tool := SurfaceTool.new()
+	tool.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var cells := int(ground_extent * 2.0)
+	var row := cells + 1
+	for iz in row:
+		for ix in row:
+			var x := -ground_extent + ix
+			var z := -ground_extent + iz
+			tool.set_color(_ground_color(x, z))
+			tool.add_vertex(Vector3(x, _ground_height(x, z), z))
+	for iz in cells:
+		for ix in cells:
+			var i := iz * row + ix
+			tool.add_index(i)
+			tool.add_index(i + 1)
+			tool.add_index(i + row)
+			tool.add_index(i + 1)
+			tool.add_index(i + row + 1)
+			tool.add_index(i + row)
+	tool.generate_normals()
+	var ground := MeshInstance3D.new()
+	ground.name = "Ground"
+	ground.mesh = tool.commit()
+	ground.material_override = ToonMaterials.vertex_colored()
+	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(ground)
+	var floor_shape := CollisionShape3D.new()
+	var plane := WorldBoundaryShape3D.new()
+	floor_shape.shape = plane
+	_body.add_child(floor_shape)
+
+
+func _ground_height(x: float, z: float) -> float:
+	var outside := maxf(absf(x), absf(z)) - (half_size + 3.0)
+	if outside <= 0.0:
+		return 0.0
+	return clampf(outside / 10.0, 0.0, 1.0) * (0.6 + _noise.get_noise_2d(x * 1.5, z * 1.5) * 0.8)
+
+
+func _ground_color(x: float, z: float) -> Color:
+	var n := _noise.get_noise_2d(x, z) * 0.5 + 0.5
+	var color := GRASS_B.lerp(GRASS_A, n)
+	var patches := _noise.get_noise_2d(x * 2.5 + 100.0, z * 2.5)
+	if patches > 0.3:
+		color = color.lerp(GRASS_LIGHT, clampf((patches - 0.3) * 2.0, 0.0, 1.0))
+	var outside := maxf(absf(x), absf(z)) - half_size
+	if outside > 0.0:
+		color = color.lerp(OUTER_GRASS, clampf(outside / 9.0, 0.0, 0.85))
+	return color.lerp(DIRT, _path_amount(x, z))
+
+
+## 0 = hierba, 1 = camino.
+func _path_amount(x: float, z: float) -> float:
+	var point := Vector2(x, z)
+	var wobble := _noise.get_noise_2d(x * 4.0, z * 4.0) * 0.35
+	var amount := 1.0 - smoothstep(PLAZA_RADIUS - 0.3, PLAZA_RADIUS + 0.6, point.length() + wobble)
+	for path: Array in PATHS:
+		var closest := Geometry2D.get_closest_point_to_segment(point, path[0], path[1])
+		var distance := point.distance_to(closest) + wobble
+		amount = maxf(amount, 1.0 - smoothstep(0.8, 1.5, distance))
+	return amount
+
+
+func _build_bounds() -> void:
+	var length := half_size * 2.0 + 2.0
+	var walls := [
+		[Vector3(0, 2, -half_size - 0.5), Vector3(length, 4, 1)],
+		[Vector3(0, 2, half_size + 0.5), Vector3(length, 4, 1)],
+		[Vector3(-half_size - 0.5, 2, 0), Vector3(1, 4, length)],
+		[Vector3(half_size + 0.5, 2, 0), Vector3(1, 4, length)],
+	]
+	for wall: Array in walls:
+		var shape := CollisionShape3D.new()
+		var box := BoxShape3D.new()
+		box.size = wall[1]
+		shape.shape = box
+		shape.position = wall[0]
+		_body.add_child(shape)
+
+
+func _add_obstacle(center: Vector3, radius: float, height: float = 3.0) -> void:
+	var shape := CollisionShape3D.new()
+	var cylinder := CylinderShape3D.new()
+	cylinder.radius = radius
+	cylinder.height = height
+	shape.shape = cylinder
+	shape.position = center + Vector3(0, height * 0.5, 0)
+	_body.add_child(shape)
+	obstacles.append({"position": center, "radius": radius})
+
+
+# --- Elementos ------------------------------------------------------------
+
+func _put(mesh: Mesh, position_: Vector3, scale_: Vector3, color: Color, yaw: float = 0.0, shadow: bool = true, tilt: Vector3 = Vector3.ZERO) -> void:
+	var basis := Basis.from_euler(Vector3(tilt.x, yaw, tilt.z)) * Basis.from_scale(scale_)
+	_batch.add(mesh, ToonMaterials.vertex_colored(), Transform3D(basis, position_), color, shadow)
+
+
+func _vary(color: Color, amount: float = 0.06) -> Color:
+	var shift := _rng.randf_range(-amount, amount)
+	return Color(color.r + shift, color.g + shift * 0.8, color.b + shift * 0.6)
+
+
+func _build_plaza() -> void:
+	# Losas hexagonales en anillos concéntricos, con algunas ausentes (desgaste).
+	_put(PropFactory.flagstone(), Vector3(0, 0.04, 0), Vector3(1.0, 0.08, 1.0), STONE_DARK, 0.0, false)
+	for ring in [1.15, 2.05, 2.95, 3.85]:
+		var count := int(TAU * ring / 0.92)
+		for i in count:
+			if _rng.randf() < 0.12:
+				continue
+			var angle := TAU * i / count + _rng.randf_range(-0.05, 0.05)
+			var position_ := Vector3(cos(angle) * ring, 0.03, sin(angle) * ring)
+			var radius := _rng.randf_range(0.36, 0.43)
+			_put(PropFactory.flagstone(), position_, Vector3(radius, 0.07, radius), _vary(STONE, 0.07), _rng.randf() * TAU, false)
+
+
+func _gate_positions() -> Array[Vector3]:
+	var gates: Array[Vector3] = []
+	for path: Array in PATHS:
+		var end: Vector2 = path[1]
+		if maxf(absf(end.x), absf(end.y)) > half_size:
+			var t := half_size / maxf(absf(end.x), absf(end.y))
+			gates.append(Vector3(end.x * t, 0, end.y * t))
+	return gates
+
+
+func _build_fence() -> void:
+	var gates := _gate_positions()
+	var edge := half_size + 0.2
+	var spacing := 1.7
+	var steps := int(half_size * 2.0 / spacing)
+	var sides := [
+		[Vector3(-half_size, 0, -edge), Vector3.RIGHT],
+		[Vector3(-half_size, 0, edge), Vector3.RIGHT],
+		[Vector3(-edge, 0, -half_size), Vector3.BACK],
+		[Vector3(edge, 0, -half_size), Vector3.BACK],
+	]
+	for side: Array in sides:
+		var start: Vector3 = side[0]
+		var direction: Vector3 = side[1]
+		for i in steps + 1:
+			var post := start + direction * (i * spacing)
+			if _near_any(post, gates, 1.3):
+				continue
+			_put(PropFactory.box(), post + Vector3(0, 0.42, 0), Vector3(0.16, 0.84, 0.16), _vary(WOOD), _rng.randf_range(-0.1, 0.1))
+			var next := post + direction * spacing
+			if i < steps and not _near_any(next, gates, 1.3) and not _near_any(post + direction * spacing * 0.5, gates, 1.3):
+				var yaw := 0.0 if direction == Vector3.RIGHT else PI * 0.5
+				for height in [0.34, 0.66]:
+					_put(PropFactory.box(), post + direction * spacing * 0.5 + Vector3(0, height, 0), Vector3(spacing, 0.08, 0.06), _vary(WOOD, 0.04), yaw)
+	for gate in gates:
+		var along := Vector3.BACK if absf(gate.x) > absf(gate.z) else Vector3.RIGHT
+		for sign_: float in [-1.0, 1.0]:
+			var pillar := gate + along * 1.35 * sign_
+			_put(PropFactory.prism_column(), pillar + Vector3(0, 0.75, 0), Vector3(0.32, 1.5, 0.32), _vary(STONE))
+			_put(PropFactory.box(), pillar + Vector3(0, 1.58, 0), Vector3(0.55, 0.16, 0.55), STONE_DARK)
+		var yaw := atan2(along.x, along.z) + PI * 0.5
+		_put(PropFactory.box(), gate + Vector3(0, 0.55, 0), Vector3(2.5, 0.14, 0.14), WOOD, yaw, true, Vector3(0, 0, 0.35))
+		_put(PropFactory.box(), gate + Vector3(0, 0.55, 0), Vector3(2.5, 0.14, 0.14), WOOD, yaw, true, Vector3(0, 0, -0.35))
+
+
+func _near_any(point: Vector3, targets: Array[Vector3], distance: float) -> bool:
+	for target in targets:
+		if point.distance_to(target) < distance:
+			return true
+	return false
+
+
+func _build_ruins() -> void:
+	_add_pillar(Vector3(-6.0, 0, 3.0), 1.5, true)
+	_add_pillar(Vector3(7.0, 0, -5.0), 2.4, false)
+	_add_pillar(Vector3(-4.0, 0, 9.0), 0.9, true)
+	_add_rock_cluster(Vector3(8.5, 0, 8.0), 1.4)
+	_add_rock_cluster(Vector3(-11.0, 0, 4.0), 1.2)
+	_add_rock_cluster(Vector3(10.5, 0, -10.5), 1.0)
+
+
+func _add_pillar(base: Vector3, height: float, broken: bool) -> void:
+	_put(PropFactory.box(), base + Vector3(0, 0.15, 0), Vector3(1.4, 0.3, 1.4), _vary(STONE_DARK), _rng.randf_range(-0.2, 0.2))
+	_put(PropFactory.prism_column(_rng.randi() % 3), base + Vector3(0, 0.3 + height * 0.5, 0), Vector3(0.5, height, 0.5), _vary(STONE))
+	if broken:
+		var chunk := base + Vector3(_rng.randf_range(1.0, 1.5), 0.3, _rng.randf_range(-1.0, 1.0))
+		_put(PropFactory.prism_column(1), chunk, Vector3(0.45, 1.1, 0.45), _vary(STONE), _rng.randf() * TAU, true, Vector3(PI * 0.5, 0, 0))
+	else:
+		_put(PropFactory.box(), base + Vector3(0, 0.42 + height, 0), Vector3(1.2, 0.25, 1.2), _vary(STONE_DARK))
+	for i in 3:
+		var moss := base + Vector3(_rng.randf_range(-0.8, 0.8), 0.05, _rng.randf_range(-0.8, 0.8))
+		_put(PropFactory.blob(i), moss, Vector3(0.35, 0.12, 0.3), _vary(MOSS), _rng.randf() * TAU, false)
+	_add_obstacle(base, 0.8)
+
+
+func _add_rock_cluster(center: Vector3, size: float) -> void:
+	_put(PropFactory.blob(_rng.randi() % 4, 0.2), center + Vector3(0, size * 0.35, 0), Vector3(size, size * 0.8, size * 0.9), _vary(STONE_DARK, 0.05), _rng.randf() * TAU)
+	for i in 3:
+		var offset := Vector3(_rng.randf_range(-1.3, 1.3), 0, _rng.randf_range(-1.3, 1.3)) * size
+		var small := size * _rng.randf_range(0.3, 0.5)
+		_put(PropFactory.blob(_rng.randi() % 4, 0.2), center + offset + Vector3(0, small * 0.3, 0), Vector3(small, small * 0.7, small), _vary(STONE, 0.05), _rng.randf() * TAU)
+	_add_obstacle(center, size * 0.95)
+
+
+func _build_shrine() -> void:
+	var base := SHRINE_POSITION
+	_put(PropFactory.prism_column(2), base + Vector3(0, 0.1, 0), Vector3(2.2, 0.2, 2.2), STONE_DARK)
+	_put(PropFactory.prism_column(1), base + Vector3(0, 0.35, 0), Vector3(1.7, 0.3, 1.7), STONE)
+	for i in 3:
+		var angle := TAU * i / 3.0 + 0.4
+		var pillar := base + Vector3(cos(angle) * 1.4, 0, sin(angle) * 1.4)
+		_put(PropFactory.prism_column(i), pillar + Vector3(0, 0.95, 0), Vector3(0.22, 1.3, 0.22), _vary(STONE))
+		_put(PropFactory.crystal(), pillar + Vector3(0, 1.75, 0), Vector3(0.12, 0.2, 0.12), AETHER, angle, false)
+	_crystal = MeshInstance3D.new()
+	_crystal.name = "AetherCrystal"
+	_crystal.mesh = PropFactory.crystal()
+	_crystal.material_override = ToonMaterials.toon(Color(0.55, 0.95, 1.0), 0.6, false, AETHER, 2.4)
+	_crystal.scale = Vector3(0.45, 0.85, 0.45)
+	_crystal.position = base + Vector3(0, 2.3, 0)
+	_crystal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_crystal)
+	_crystal.position = Vector3(base.x, 2.3, base.z)
+	var glow := MeshInstance3D.new()
+	var disc := CylinderMesh.new()
+	disc.top_radius = 2.6
+	disc.bottom_radius = 2.6
+	disc.height = 0.01
+	glow.mesh = disc
+	glow.material_override = ToonMaterials.unshaded(Color(0.4, 0.9, 1.0, 0.18), true, true)
+	glow.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	glow.position = base + Vector3(0, 0.52, 0)
+	add_child(glow)
+	var sparkles := _make_particles(18, 3.0, Color(0.6, 1.3, 1.5), 0.05)
+	sparkles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	sparkles.emission_sphere_radius = 1.2
+	sparkles.position = base + Vector3(0, 1.8, 0)
+	sparkles.gravity = Vector3(0, 0.25, 0)
+	add_child(sparkles)
+	_add_obstacle(base, 2.0)
+
+
+func _add_pine(position_: Vector3, size: float) -> void:
+	_put(PropFactory.trunk(), position_ + Vector3(0, 0.45 * size, 0), Vector3(0.22, 0.9, 0.22) * size, _vary(WOOD))
+	var color := _vary(PINE, 0.05)
+	var tiers := [[1.25, 1.3, 1.25], [0.98, 1.1, 2.0], [0.68, 0.95, 2.7]]
+	for tier: Array in tiers:
+		var radius: float = tier[0] * size
+		var height: float = tier[1] * size
+		_put(PropFactory.cone(), position_ + Vector3(0, tier[2] * size, 0), Vector3(radius, height, radius), color, _rng.randf() * TAU)
+		color = color.lightened(0.06)
+
+
+func _add_round_tree(position_: Vector3, size: float) -> void:
+	_put(PropFactory.trunk(), position_ + Vector3(0, 0.6 * size, 0), Vector3(0.2, 1.2, 0.2) * size, _vary(WOOD))
+	var color := AUTUMN if _rng.randf() < 0.18 else LEAF
+	color = _vary(color, 0.05)
+	_put(PropFactory.blob(_rng.randi() % 4), position_ + Vector3(0, 1.75 * size, 0), Vector3(1.05, 0.9, 1.05) * size, color, _rng.randf() * TAU)
+	_put(PropFactory.blob(_rng.randi() % 4), position_ + Vector3(0.45, 2.35, 0.2) * size, Vector3(0.7, 0.62, 0.7) * size, color.lightened(0.08), _rng.randf() * TAU)
+
+
+func _add_bush(position_: Vector3, size: float) -> void:
+	var color := _vary(LEAF.darkened(0.1), 0.05)
+	_put(PropFactory.blob(_rng.randi() % 4), position_ + Vector3(0, 0.3 * size, 0), Vector3(0.7, 0.5, 0.65) * size, color, _rng.randf() * TAU)
+	_put(PropFactory.blob(_rng.randi() % 4), position_ + Vector3(0.35, 0.25, 0.25) * size, Vector3(0.45, 0.38, 0.45) * size, color.lightened(0.07), _rng.randf() * TAU)
+	if _rng.randf() < 0.4:
+		_put(PropFactory.flower(), position_ + Vector3(0.1, 0.42, 0.1) * size, Vector3.ONE * 1.4, Color(1.0, 0.45, 0.5), _rng.randf() * TAU, false)
+
+
+func _add_rock(position_: Vector3, size: float) -> void:
+	_put(PropFactory.blob(_rng.randi() % 4, 0.22), position_ + Vector3(0, size * 0.25, 0), Vector3(size, size * 0.7, size * 0.85), _vary(STONE_DARK, 0.06), _rng.randf() * TAU)
+
+
+func _build_border_decor() -> void:
+	var placed: Array[Vector2] = []
+	var attempts := int(1400 * decor_density)
+	var reach := half_size + 12.0
+	for attempt in attempts:
+		var point := Vector2(_rng.randf_range(-reach, reach), _rng.randf_range(-reach, reach))
+		var outside := maxf(absf(point.x), absf(point.y)) - half_size
+		if outside < 0.9 or _path_amount(point.x, point.y) > 0.3:
+			continue
+		var spacing := 1.5 if outside < 4.0 else 2.1
+		var too_close := false
+		for other in placed:
+			if other.distance_to(point) < spacing:
+				too_close = true
+				break
+		if too_close:
+			continue
+		placed.append(point)
+		var position_ := Vector3(point.x, _ground_height(point.x, point.y), point.y)
+		# Cuánto se acerca a la cámara (proyección sobre la diagonal +X+Z).
+		var toward_camera := (point.x + point.y) * 0.7071
+		var tall_allowed := toward_camera < half_size * 0.55 or outside > 8.0
+		var roll := _rng.randf()
+		if tall_allowed and roll < 0.72:
+			if _rng.randf() < 0.55:
+				_add_pine(position_, _rng.randf_range(0.9, 1.5))
+			else:
+				_add_round_tree(position_, _rng.randf_range(0.9, 1.35))
+		elif roll < 0.85:
+			_add_bush(position_, _rng.randf_range(0.8, 1.4))
+		else:
+			_add_rock(position_, _rng.randf_range(0.5, 1.2))
+
+
+func _build_scatter() -> void:
+	var limit := half_size - 0.6
+	for i in int(420 * decor_density):
+		var point := Vector3(_rng.randf_range(-limit, limit), 0, _rng.randf_range(-limit, limit))
+		if _path_amount(point.x, point.z) > 0.4 or not is_free(point, 0.3):
+			continue
+		var tint := _ground_color(point.x, point.z).lightened(_rng.randf_range(0.0, 0.15))
+		_put(PropFactory.grass_tuft(), point, Vector3.ONE * _rng.randf_range(0.8, 1.5), tint, _rng.randf() * TAU, false)
+	var flower_colors := [Color(1, 0.95, 0.9), Color(1, 0.85, 0.3), Color(1, 0.5, 0.65), Color(0.6, 0.7, 1.0)]
+	for cluster in int(26 * decor_density):
+		var center := Vector3(_rng.randf_range(-limit, limit), 0, _rng.randf_range(-limit, limit))
+		var color: Color = flower_colors[_rng.randi() % flower_colors.size()]
+		for i in _rng.randi_range(3, 6):
+			var point := center + Vector3(_rng.randf_range(-0.8, 0.8), 0, _rng.randf_range(-0.8, 0.8))
+			if _path_amount(point.x, point.z) > 0.3 or not is_free(point, 0.2):
+				continue
+			_put(PropFactory.flower(), point, Vector3.ONE * _rng.randf_range(0.8, 1.2), color, _rng.randf() * TAU, false)
+	for i in int(22 * decor_density):
+		var point := Vector3(_rng.randf_range(-limit, limit), 0, _rng.randf_range(-limit, limit))
+		if point.length() < PLAZA_RADIUS + 0.5 or not is_free(point, 0.5):
+			continue
+		_put(PropFactory.blob(_rng.randi() % 4, 0.22), point + Vector3(0, 0.05, 0), Vector3(0.22, 0.14, 0.2) * _rng.randf_range(0.8, 1.6), _vary(STONE, 0.06), _rng.randf() * TAU, false)
+	for i in 10:
+		var side := _rng.randf_range(-limit, limit)
+		var point := Vector3(side, 0, -limit + _rng.randf_range(0, 1.5)) if i % 2 == 0 else Vector3(-limit + _rng.randf_range(0, 1.5), 0, side)
+		if not is_free(point, 0.3):
+			continue
+		var size := _rng.randf_range(0.7, 1.2)
+		_put(PropFactory.trunk(), point + Vector3(0, 0.12 * size, 0), Vector3(0.07, 0.24, 0.07) * size, Color(0.95, 0.9, 0.82), 0.0, false)
+		_put(PropFactory.blob(i % 4, 0.05), point + Vector3(0, 0.26 * size, 0), Vector3(0.2, 0.11, 0.2) * size, Color(0.88, 0.25, 0.22), 0.0, false)
+
+
+# --- Ambiente --------------------------------------------------------------
+
+func _make_particles(amount: int, lifetime: float, color: Color, size: float) -> CPUParticles3D:
+	var particles := CPUParticles3D.new()
+	particles.amount = amount
+	particles.lifetime = lifetime
+	particles.preprocess = lifetime
+	var mesh := SphereMesh.new()
+	mesh.radius = size
+	mesh.height = size * 2.0
+	mesh.radial_segments = 4
+	mesh.rings = 2
+	particles.mesh = mesh
+	particles.material_override = ToonMaterials.unshaded(color, true, true)
+	particles.direction = Vector3.UP
+	particles.spread = 180.0
+	particles.initial_velocity_min = 0.05
+	particles.initial_velocity_max = 0.25
+	particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fade := Curve.new()
+	fade.add_point(Vector2(0.0, 0.0))
+	fade.add_point(Vector2(0.2, 1.0))
+	fade.add_point(Vector2(0.8, 1.0))
+	fade.add_point(Vector2(1.0, 0.0))
+	particles.scale_amount_curve = fade
+	return particles
+
+
+func _build_ambient_particles() -> void:
+	var motes := _make_particles(int(50 * decor_density), 7.0, Color(1.3, 1.15, 0.6), 0.035)
+	motes.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+	motes.emission_box_extents = Vector3(half_size, 1.2, half_size)
+	motes.position = Vector3(0, 1.4, 0)
+	motes.gravity = Vector3(0, 0.04, 0)
+	add_child(motes)

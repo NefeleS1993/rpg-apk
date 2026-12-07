@@ -1,0 +1,37 @@
+class_name EnemyBrain
+extends Node
+## Base de la inteligencia artificial de un enemigo.
+## Enemy llama a physics_tick() cada frame de física y usa la velocidad
+## devuelta. Para un comportamiento nuevo, hereda de esta clase.
+
+var enemy: Enemy
+
+
+func setup(owner_enemy: Enemy) -> void:
+	enemy = owner_enemy
+
+
+## Devuelve la velocidad horizontal deseada.
+func physics_tick(_delta: float) -> Vector3:
+	return Vector3.ZERO
+
+
+## El enemigo ha recibido daño (para aturdimientos, cambiar de estado…).
+func on_hit() -> void:
+	pass
+
+
+func on_death() -> void:
+	pass
+
+
+## Si es false, Enemy no aplica retroceso (p. ej. durante un salto).
+func accepts_knockback() -> bool:
+	return true
+
+
+func find_player() -> Player:
+	var player := get_tree().get_first_node_in_group(&"player") as Player
+	if player == null or player.health.is_dead:
+		return null
+	return player

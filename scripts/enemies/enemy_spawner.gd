@@ -1,0 +1,63 @@
+class_name EnemySpawner
+extends Node3D
+## Mantiene la arena poblada. El número de enemigos simultáneos crece con el
+## nivel del jugador. Aparecen lejos del jugador y con aviso visual.
+
+signal enemy_killed(enemy: Enemy)
+
+@export var enemy_scenes: Array[PackedScene] = []
+@export var base_alive: int = 3
+@export var max_alive: int = 7
+@export var respawn_delay: float = 1.6
+@export var first_spawn_delay: float = 1.2
+@export var min_distance_to_player: float = 7.0
+@export var spawn_seed: int = 0
+
+var _player: Player
+var _arena: ArenaBuilder
+var _rng := RandomNumberGenerator.new()
+var _alive: int = 0
+var _timer: float = 0.0
+var _running: bool = false
+
+
+func setup(player: Player, arena: ArenaBuilder) -> void:
+	_player = player
+	_arena = arena
+	if spawn_seed != 0:
+		_rng.seed = spawn_seed
+	else:
+		_rng.randomize()
+	_timer = first_spawn_delay
+	_running = true
+
+
+func get_target_alive() -> int:
+	return mini(max_alive, base_alive + int((_player.level.level - 1) / 2.0))
+
+
+func _process(delta: float) -> void:
+	if not _running or enemy_scenes.is_empty() or _player.health.is_dead:
+		return
+	if _alive >= get_target_alive():
+		return
+	_timer -= delta
+	if _timer <= 0.0:
+		_spawn()
+		_timer = respawn_delay if _alive >= base_alive else 0.35
+
+
+func _spawn() -> void:
+	var scene := enemy_scenes[_rng.randi() % enemy_scenes.size()]
+	var enemy := scene.instantiate() as Enemy
+	var point := _arena.random_spawn_point(_rng, _player.global_position, min_distance_to_player)
+	add_child(enemy)
+	enemy.global_position = point
+	enemy.died.connect(_on_enemy_died)
+	_alive += 1
+	CombatFX.spawn_puff(point)
+
+
+func _on_enemy_died(enemy: Enemy) -> void:
+	_alive -= 1
+	enemy_killed.emit(enemy)

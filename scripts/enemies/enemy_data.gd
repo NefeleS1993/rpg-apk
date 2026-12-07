@@ -1,0 +1,37 @@
+class_name EnemyData
+extends Resource
+## Definición de un tipo de enemigo. Todo el ajuste de diseño vive aquí.
+
+@export var id: StringName
+@export var display_name: String = ""
+
+@export_group("Vida y cuerpo")
+@export var max_health: int = 40
+@export var body_radius: float = 0.55
+## Altura de la barra de vida sobre el suelo.
+@export var bar_height: float = 1.35
+## 0 = inamovible, 1 = retroceso normal.
+@export var knockback_scale: float = 1.0
+
+@export_group("Movimiento")
+@export var move_speed: float = 2.8
+@export var aggro_range: float = 12.0
+
+@export_group("Ataque")
+@export var attack_damage: int = 14
+## Distancia a la que inicia el ataque.
+@export var attack_trigger_range: float = 3.4
+## Tiempo de aviso (telegrafía) antes de atacar: la ventana para esquivar.
+@export var attack_windup: float = 0.75
+@export var attack_duration: float = 0.36
+@export var impact_radius: float = 1.35
+@export var attack_knockback: float = 7.0
+@export var attack_cooldown: float = 1.4
+@export var recover_time: float = 0.75
+
+@export_group("Recompensa")
+@export var xp_reward: int = 10
+
+@export_group("Visual")
+@export var body_color: Color = Color(0.4, 0.85, 0.42)
+@export var accent_color: Color = Color(0.3, 0.65, 0.25)

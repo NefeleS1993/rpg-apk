@@ -1,0 +1,40 @@
+extends SceneTree
+## Ejecutor de tests headless.
+## Uso: godot --headless --path . -s res://tests/run_tests.gd
+## Código de salida 0 si todo pasa, 1 si algo falla.
+
+const SUITES: Array[String] = [
+	"res://tests/test_weapon_fusion.gd",
+	"res://tests/test_weapon_progression.gd",
+]
+
+
+func _initialize() -> void:
+	var passed := 0
+	var failed := 0
+	for path in SUITES:
+		var script := load(path) as GDScript
+		if script == null:
+			printerr("No se pudo cargar la suite %s" % path)
+			failed += 1
+			continue
+		print("\n== %s" % path.get_file())
+		for method in script.get_script_method_list():
+			var method_name: String = method["name"]
+			if not method_name.begins_with("test_"):
+				continue
+			var suite: RefCounted = script.new()
+			suite.set("current_test", method_name)
+			suite.call("before_each")
+			suite.call(method_name)
+			var failures: Array = suite.get("failures")
+			if failures.is_empty():
+				passed += 1
+				print("  ✓ %s" % method_name)
+			else:
+				failed += 1
+				print("  ✗ %s" % method_name)
+				for failure: String in failures:
+					printerr("      %s" % failure)
+	print("\nResultado: %d correctos, %d fallidos" % [passed, failed])
+	quit(1 if failed > 0 else 0)

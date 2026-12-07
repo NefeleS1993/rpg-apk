@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="StatBlock" format=3]
+
+[ext_resource type="Script" path="res://scripts/core/stat_block.gd" id="1_stats"]
+
+[resource]
+script = ExtResource("1_stats")
+max_health = 120
+health_per_level = 15
+defense = 0
+max_stamina = 100.0
+stamina_regen = 28.0
+stamina_regen_delay = 0.7
+move_speed = 5.6
+attack_power = 0
+attack_per_level = 2
+crit_chance = 0.12
+crit_multiplier = 1.8

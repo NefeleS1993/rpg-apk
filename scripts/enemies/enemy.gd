@@ -1,0 +1,99 @@
+class_name Enemy
+extends CharacterBody3D
+## Base común de todos los enemigos: vida, retroceso, reacción a golpes,
+## muerte y efectos. El comportamiento lo aporta el nodo hijo `AI`
+## (un EnemyBrain) y el aspecto el nodo `Model`.
+
+signal died(enemy: Enemy)
+
+@export var data: EnemyData
+
+@onready var health: HealthComponent = $Health
+@onready var model: Node3D = $Model
+@onready var brain: EnemyBrain = $AI
+
+var _knockback: Vector3 = Vector3.ZERO
+var _dead: bool = false
+
+
+func _ready() -> void:
+	if data == null:
+		data = EnemyData.new()
+	add_to_group(&"enemies")
+	motion_mode = CharacterBody3D.MOTION_MODE_FLOATING
+	health.setup(data.max_health)
+	health.died.connect(_on_died)
+	if model.has_method("apply_data"):
+		model.call("apply_data", data)
+	brain.setup(self)
+	_play_spawn()
+
+
+func is_alive() -> bool:
+	return not _dead
+
+
+func get_radius() -> float:
+	return data.body_radius
+
+
+func get_bar_height() -> float:
+	return data.bar_height
+
+
+## Orienta el modelo suavemente hacia `direction`.
+func face(direction: Vector3, delta: float, sharpness: float = 10.0) -> void:
+	if direction.length_squared() < 0.0001:
+		return
+	var angle := atan2(direction.x, direction.z)
+	model.rotation.y = lerp_angle(model.rotation.y, angle, 1.0 - exp(-sharpness * delta))
+
+
+func take_hit(amount: int, source_position: Vector3, knockback_force: float, critical: bool) -> void:
+	if _dead or not health.take_damage(amount, source_position):
+		return
+	var away := global_position - source_position
+	away.y = 0.0
+	if brain.accepts_knockback() and away.length_squared() > 0.0001:
+		_knockback += away.normalized() * knockback_force * data.knockback_scale * (1.4 if critical else 1.0)
+	var hit_point := global_position + Vector3(0, data.bar_height * 0.55, 0) - away.normalized() * data.body_radius * 0.6
+	CombatFX.damage_number(global_position + Vector3(0, data.bar_height + 0.2, 0), amount, critical)
+	CombatFX.hit_sparks(hit_point, data.body_color.lightened(0.3), critical)
+	if model.has_method("flash"):
+		model.call("flash", Color(1, 1, 1, 0.9), 0.09)
+	brain.on_hit()
+
+
+func _physics_process(delta: float) -> void:
+	if _dead:
+		return
+	var desired := brain.physics_tick(delta)
+	velocity = desired + _knockback
+	velocity.y = 0.0
+	_knockback *= exp(-9.0 * delta)
+	move_and_slide()
+	global_position.y = 0.0
+
+
+func _on_died() -> void:
+	_dead = true
+	remove_from_group(&"enemies")
+	collision_layer = 0
+	collision_mask = 0
+	brain.on_death()
+	died.emit(self)
+	var center := global_position + Vector3(0, 0.5, 0)
+	CombatFX.burst(center, data.body_color, 22, 6.0, 0.2, 0.6, -14.0, 70.0)
+	CombatFX.burst(center, Color(1.4, 1.4, 1.2), 8, 8.0, 0.08, 0.25, 0.0, 180.0)
+	CombatFX.splat(global_position, data.body_color, data.body_radius * 1.5)
+	CombatFX.shake(0.3)
+	var tween := create_tween()
+	tween.tween_property(model, "scale", Vector3(1.35, 0.6, 1.35), 0.07)
+	tween.tween_property(model, "scale", Vector3(0.01, 0.01, 0.01), 0.14).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_IN)
+	tween.tween_callback(queue_free)
+
+
+func _play_spawn() -> void:
+	model.scale = Vector3(0.01, 0.01, 0.01)
+	var tween := create_tween()
+	tween.tween_property(model, "scale", Vector3.ONE, 0.45).set_trans(Tween.TRANS_ELASTIC).set_ease(Tween.EASE_OUT)

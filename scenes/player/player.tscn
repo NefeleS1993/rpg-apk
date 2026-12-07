@@ -1,0 +1,54 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scripts/player/player.gd" id="1_player"]
+[ext_resource type="Resource" path="res://resources/stats/player_base_stats.tres" id="2_stats"]
+[ext_resource type="Resource" path="res://resources/weapons/knight_sword.tres" id="3_sword"]
+[ext_resource type="Script" path="res://scripts/visuals/knight_model.gd" id="4_model"]
+[ext_resource type="Script" path="res://scripts/core/health_component.gd" id="5_health"]
+[ext_resource type="Script" path="res://scripts/core/level_component.gd" id="6_level"]
+[ext_resource type="Script" path="res://scripts/player/equipment.gd" id="7_equipment"]
+[ext_resource type="Script" path="res://scripts/player/player_movement.gd" id="8_movement"]
+[ext_resource type="Script" path="res://scripts/player/player_dodge.gd" id="9_dodge"]
+[ext_resource type="Script" path="res://scripts/player/player_combat.gd" id="10_combat"]
+[ext_resource type="Script" path="res://scripts/player/player_animator.gd" id="11_animator"]
+
+[sub_resource type="CapsuleShape3D" id="CapsuleShape3D_body"]
+radius = 0.38
+height = 1.5
+
+[node name="Player" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 5
+motion_mode = 1
+script = ExtResource("1_player")
+base_stats = ExtResource("2_stats")
+starting_weapon = ExtResource("3_sword")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, 0)
+shape = SubResource("CapsuleShape3D_body")
+
+[node name="Model" type="Node3D" parent="."]
+script = ExtResource("4_model")
+
+[node name="Health" type="Node" parent="."]
+script = ExtResource("5_health")
+max_health = 120
+
+[node name="Level" type="Node" parent="."]
+script = ExtResource("6_level")
+
+[node name="Equipment" type="Node" parent="."]
+script = ExtResource("7_equipment")
+
+[node name="Movement" type="Node" parent="."]
+script = ExtResource("8_movement")
+
+[node name="Dodge" type="Node" parent="."]
+script = ExtResource("9_dodge")
+
+[node name="Combat" type="Node" parent="."]
+script = ExtResource("10_combat")
+
+[node name="Animator" type="Node" parent="."]
+script = ExtResource("11_animator")
