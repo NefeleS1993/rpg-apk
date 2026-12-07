@@ -35,6 +35,11 @@ Captura de vídeo con piloto automático (genera PNG + WAV):
 /Applications/Godot.app/Contents/MacOS/Godot --path . --write-movie /tmp/aether/f.png --fixed-fps 30 --quit-after 300 -- --demo
 ```
 
+## Instalar en Android
+
+Descarga `project-aether.apk` desde [la última release](https://github.com/NefeleS1993/rpg-apk/releases/latest).
+El juego avisa de nuevas versiones al arrancar. Cómo publicar una versión: [docs/RELEASES.md](docs/RELEASES.md).
+
 ## Documentación
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): estructura, componentes, sistema de armas y decisiones técnicas.

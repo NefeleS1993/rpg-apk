@@ -38,6 +38,14 @@ func bind(player: Player, camera: Camera3D) -> void:
 	show_toast(hint, Color(1, 1, 1), 3.5)
 
 
+func show_update(info: UpdateChecker.ReleaseInfo) -> void:
+	if _player and _player.health.is_dead:
+		return
+	var dialog := UpdateDialog.new()
+	add_child(dialog)
+	dialog.open(info)
+
+
 func register_kill() -> void:
 	_kills += 1
 	_counter.text = "✦ %d" % _kills

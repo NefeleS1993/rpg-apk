@@ -17,6 +17,12 @@ func _ready() -> void:
 	spawner.enemy_killed.connect(_on_enemy_killed)
 	hud.bind(player, camera)
 	hud.restart_requested.connect(_restart)
+	# En Android se buscan actualizaciones al arrancar. En PC sólo si se pide.
+	if OS.has_feature("android") or OS.get_cmdline_user_args().has("--check-updates"):
+		var checker := UpdateChecker.new()
+		add_child(checker)
+		checker.update_available.connect(hud.show_update)
+		checker.check()
 	if OS.get_cmdline_user_args().has("--demo"):
 		var driver: Node = load("res://scripts/debug/demo_driver.gd").new()
 		driver.set("player", player)

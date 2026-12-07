@@ -10,3 +10,7 @@ export_credentials.cfg
 
 # Sistema
 .DS_Store
+
+# Clave de firma de Android (NUNCA subir)
+signing/
+build/
